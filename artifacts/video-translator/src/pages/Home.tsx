@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import YouTube from 'react-youtube';
-import { Play, Square, Youtube, Volume2, Loader2, CheckCircle2, Cookie, ChevronDown, ChevronUp, Trash2, Globe, Gauge, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Play, Square, Youtube, Volume2, Loader2, CheckCircle2, Cookie, ChevronDown, ChevronUp, Trash2, Globe, Gauge, ChevronLeft, ChevronRight, Key } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { useToast } from '@/hooks/use-toast';
@@ -34,6 +34,7 @@ interface SegJob {
   suggestedRate: number;
   videoSlowdown: number;
   progress: string;
+  translation?: string;
 }
 
 function fmt(s: number) {
@@ -72,6 +73,12 @@ interface CookieValidation {
   status: 'working' | 'expired' | 'invalid' | 'incomplete';
   hasPSID: boolean;
   hasYouTube: boolean;
+  hasGemini: boolean;
+  message: string;
+}
+
+interface GeminiKeyValidation {
+  status: 'valid' | 'invalid' | 'missing';
   message: string;
 }
 
@@ -79,8 +86,17 @@ async function fetchCookiesStatus(): Promise<CookieValidation> {
   try {
     const r = await fetch('/api/translate/cookies/status');
     return await r.json();
-  } catch { 
-    return { status: 'invalid', hasPSID: false, hasYouTube: false, message: 'فشل التحقق' }; 
+  } catch {
+    return { status: 'invalid', hasPSID: false, hasYouTube: false, hasGemini: false, message: 'فشل التحقق' };
+  }
+}
+
+async function fetchGeminiKeyStatus(): Promise<GeminiKeyValidation> {
+  try {
+    const r = await fetch('/api/translate/gemini-key/status');
+    return await r.json();
+  } catch {
+    return { status: 'missing', message: 'فشل التحقق' };
   }
 }
 
@@ -95,13 +111,28 @@ async function postCookies(content: string): Promise<{ success: boolean; message
   return { success: true, message: d.message };
 }
 
+async function postGeminiKey(key: string): Promise<{ success: boolean; message: string }> {
+  const r = await fetch('/api/translate/gemini-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key }),
+  });
+  const d = await r.json();
+  if (!r.ok) return { success: false, message: d.error || 'فشل الحفظ' };
+  return { success: true, message: d.message };
+}
+
 async function deleteCookiesReq(): Promise<void> {
   await fetch('/api/translate/cookies', { method: 'DELETE' });
 }
 
+async function deleteGeminiKeyReq(): Promise<void> {
+  await fetch('/api/translate/gemini-key', { method: 'DELETE' });
+}
+
 const TRANSLATION_ENGINES: { value: TranslationEngine; label: string; description: string }[] = [
-    { value: 'openai', label: 'Gemini AI', description: 'ترجمة احترافية باستخدام Gemini' },
-  ];
+  { value: 'openai', label: 'Gemini AI', description: 'ترجمة احترافية باستخدام Gemini' },
+];
 
 export default function Home() {
   const { toast } = useToast();
@@ -118,8 +149,6 @@ export default function Home() {
   const waitingRef = useRef(false);
   const kickCountRef = useRef<Map<number, number>>(new Map());
   const lastRetryRef = useRef<Map<number, number>>(new Map());
-  const lastVideoTimeRef = useRef<number>(-1);
-  const lastLoopTimestampRef = useRef<number>(0);
 
   const [jobs, setJobs] = useState<Map<number, SegJob>>(new Map());
   const [activeSeg, setActiveSeg] = useState<number>(-1);
@@ -129,7 +158,7 @@ export default function Home() {
   const [ytReady, setYtReady] = useState(false);
   const [duration, setDuration] = useState(0);
   const [selectedVoice, setSelectedVoice] = useState('');
-  const [selectedEngine, setSelectedEngine] = useState<TranslationEngine>('google');
+  const [selectedEngine, setSelectedEngine] = useState<TranslationEngine>('openai');
   const [hasStarted, setHasStarted] = useState(false);
   const [isWaitingForProcess, setIsWaitingForProcess] = useState(false);
   const [manualSpeed, setManualSpeed] = useState<number>(1.0);
@@ -141,10 +170,15 @@ export default function Home() {
   const [cookiesSaving, setCookiesSaving] = useState(false);
   const [currentSentence, setCurrentSentence] = useState('');
 
+  const [geminiKey, setGeminiKey] = useState('');
+  const [geminiKeyStatus, setGeminiKeyStatus] = useState<GeminiKeyValidation | null>(null);
+  const [geminiKeySaving, setGeminiKeySaving] = useState(false);
+
   const { data: modelsData } = useGetTtsModels();
 
   useEffect(() => {
     fetchCookiesStatus().then(setCookieStatus);
+    fetchGeminiKeyStatus().then(setGeminiKeyStatus);
   }, []);
 
   useEffect(() => {
@@ -175,6 +209,7 @@ export default function Home() {
           suggestedRate: status.suggestedRate ?? 1.0,
           videoSlowdown: status.videoSlowdown ?? 1.0,
           progress: status.progress,
+          translation: status.translation,
         });
         syncJobs();
         if (seg === activeSegRef.current) {
@@ -256,14 +291,12 @@ export default function Home() {
     playingSegRef.current = seg;
     const audio = audioRef.current;
     audio.playbackRate = manualSpeed;
-    
-    // Set translation as current sentence
+
     setCurrentSentence(job.translation || '');
 
-    audio.onended = () => { 
+    audio.onended = () => {
       finishedSegRef.current = seg;
       setCurrentSentence('');
-      // Reset video speed when audio ends
       if (ytRef.current) {
         ytRef.current.setPlaybackRate(1.0);
       }
@@ -272,9 +305,7 @@ export default function Home() {
     const offsetInSeg = Math.max(0, currentVideoTime - seg);
     const audioOffset = offsetInSeg * (job.suggestedRate || 1.0);
 
-    // Apply video slowdown if needed
     if (ytRef.current && job.videoSlowdown && job.videoSlowdown > 1.0) {
-      // 1.0 / slowdown because setPlaybackRate takes a multiplier (e.g. 0.5 for half speed)
       ytRef.current.setPlaybackRate(Math.max(0.25, 1.0 / job.videoSlowdown));
     } else if (ytRef.current) {
       ytRef.current.setPlaybackRate(1.0);
@@ -295,12 +326,9 @@ export default function Home() {
     if (!ytRef.current) return;
     const currentTime = ytRef.current.getCurrentTime();
     const newTime = Math.max(0, Math.floor(currentTime / SEGMENT) * SEGMENT + (offset * SEGMENT));
-    
-    // Clear state for seeking
     playingSegRef.current = -1;
     finishedSegRef.current = -1;
     if (audioRef.current) audioRef.current.pause();
-    
     ytRef.current.seekTo(newTime, true);
   };
 
@@ -423,6 +451,27 @@ export default function Home() {
     await deleteCookiesReq();
     setCookieStatus(null);
     toast({ title: 'تم حذف الكوكيز' });
+  };
+
+  const handleSaveGeminiKey = async () => {
+    if (!geminiKey.trim()) return;
+    setGeminiKeySaving(true);
+    const result = await postGeminiKey(geminiKey.trim());
+    setGeminiKeySaving(false);
+    if (result.success) {
+      toast({ title: result.message });
+      const status = await fetchGeminiKeyStatus();
+      setGeminiKeyStatus(status);
+      setGeminiKey('');
+    } else {
+      toast({ title: 'خطأ', description: result.message, variant: 'destructive' });
+    }
+  };
+
+  const handleDeleteGeminiKey = async () => {
+    await deleteGeminiKeyReq();
+    setGeminiKeyStatus(null);
+    toast({ title: 'تم حذف مفتاح Gemini API' });
   };
 
   const activeJob = activeSeg >= 0 ? jobs.get(activeSeg) : undefined;
@@ -591,32 +640,30 @@ export default function Home() {
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 10 }}
-                  className="absolute bottom-4 left-4 right-4 z-20"
+                  className="px-4 py-3 bg-black/60 border-t border-white/10"
                 >
-                  <div className="bg-black/60 backdrop-blur-md border border-white/10 rounded-xl p-4 shadow-2xl">
-                    <p className="text-white text-center text-lg font-medium leading-relaxed">
-                      {currentSentence}
-                    </p>
-                    <div className="flex justify-center gap-4 mt-3">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => seekToSegment(-1)}
-                        className="text-slate-300 hover:text-white hover:bg-white/10"
-                      >
-                        <ChevronRight className="w-4 h-4 ml-1" />
-                        السابق
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => seekToSegment(1)}
-                        className="text-slate-300 hover:text-white hover:bg-white/10"
-                      >
-                        التالي
-                        <ChevronLeft className="w-4 h-4 mr-1" />
-                      </Button>
-                    </div>
+                  <p className="text-white text-center text-base font-medium leading-relaxed">
+                    {currentSentence}
+                  </p>
+                  <div className="flex justify-center gap-4 mt-2">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => seekToSegment(-1)}
+                      className="text-slate-300 hover:text-white hover:bg-white/10"
+                    >
+                      <ChevronRight className="w-4 h-4 ml-1" />
+                      السابق
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => seekToSegment(1)}
+                      className="text-slate-300 hover:text-white hover:bg-white/10"
+                    >
+                      التالي
+                      <ChevronLeft className="w-4 h-4 mr-1" />
+                    </Button>
                   </div>
                 </motion.div>
               )}
@@ -660,14 +707,11 @@ export default function Home() {
             {!isRunning ? (
               <Button
                 onClick={startTranslation}
-                disabled={!selectedVoice}
-                className="flex-1 bg-violet-600 hover:bg-violet-500 text-white gap-2 h-11"
+                disabled={!selectedVoice || geminiKeyStatus?.status !== 'valid'}
+                className="flex-1 bg-violet-600 hover:bg-violet-500 text-white gap-2 h-11 disabled:opacity-50"
               >
                 <Play className="w-4 h-4" />
-                شغّل مع الترجمة العربية
-                <span className="text-xs opacity-70">
-                  ({TRANSLATION_ENGINES.find(e => e.value === selectedEngine)?.label})
-                </span>
+                {geminiKeyStatus?.status !== 'valid' ? 'أضف مفتاح Gemini API أولاً' : 'شغّل مع الترجمة العربية'}
               </Button>
             ) : (
               <Button
@@ -733,22 +777,28 @@ export default function Home() {
           </Card>
         )}
 
-        {/* Cookies Panel */}
+        {/* Settings Panel: Gemini Key + Cookies */}
         <Card className="bg-slate-900/30 border-slate-800/40">
           <button
             onClick={() => setShowCookies(!showCookies)}
             className="w-full flex items-center justify-between px-4 py-3 text-sm text-slate-400 hover:text-slate-300 transition-colors"
           >
-            <div className="flex items-center gap-2">
-              <Cookie className="w-4 h-4" />
-              <span>كوكيز Gemini ويوتيوب</span>
-              {cookieStatus && (
-                <span className={`text-xs px-2 py-0.5 rounded-full ${
-                  cookieStatus.status === 'working' ? 'text-emerald-400 bg-emerald-900/30' :
-                  cookieStatus.status === 'expired' ? 'text-amber-400 bg-amber-900/30' :
-                  'text-red-400 bg-red-900/30'
-                }`}>
-                  {cookieStatus.message}
+            <div className="flex items-center gap-2 flex-wrap">
+              <Key className="w-4 h-4" />
+              <span>Gemini API والكوكيز</span>
+              {geminiKeyStatus?.status === 'valid' && (
+                <span className="text-xs px-2 py-0.5 rounded-full text-emerald-400 bg-emerald-900/30">
+                  Gemini ✅
+                </span>
+              )}
+              {geminiKeyStatus?.status === 'missing' && (
+                <span className="text-xs px-2 py-0.5 rounded-full text-amber-400 bg-amber-900/30">
+                  يلزم مفتاح Gemini
+                </span>
+              )}
+              {cookieStatus?.status === 'working' && (
+                <span className="text-xs px-2 py-0.5 rounded-full text-emerald-400 bg-emerald-900/30">
+                  كوكيز ✅
                 </span>
               )}
             </div>
@@ -763,39 +813,122 @@ export default function Home() {
                 exit={{ height: 0, opacity: 0 }}
                 className="overflow-hidden"
               >
-                <div className="px-4 pb-4 space-y-3">
-                  <p className="text-xs text-slate-500">
-                    إذا واجهت مشكلة "bot detection"، أضف كوكيز يوتيوب بصيغة Netscape.
-                  </p>
-                  <Textarea
-                    placeholder="الصق محتوى ملف كوكيز Netscape هنا..."
-                    value={cookieText}
-                    onChange={e => setCookieText(e.target.value)}
-                    className="bg-slate-800 border-slate-700 text-slate-300 text-xs font-mono h-28 resize-none"
-                    dir="ltr"
-                  />
-                  <div className="flex gap-2">
-                    <Button
-                      size="sm"
-                      onClick={handleSaveCookies}
-                      disabled={cookiesSaving || !cookieText.trim()}
-                      className="bg-violet-600 hover:bg-violet-500 text-white gap-1.5"
-                    >
-                      {cookiesSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                      حفظ الكوكيز
-                    </Button>
-                    {cookieStatus && (
+                <div className="px-4 pb-4 space-y-4 border-t border-slate-800/50 pt-3">
+
+                  {/* Gemini API Key Section */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+                        <Key className="w-3.5 h-3.5 text-violet-400" />
+                        مفتاح Gemini API
+                        <span className="text-[10px] text-slate-500">(مطلوب للترجمة)</span>
+                      </label>
+                      {geminiKeyStatus && (
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full ${
+                          geminiKeyStatus.status === 'valid' ? 'text-emerald-400 bg-emerald-900/30' :
+                          geminiKeyStatus.status === 'missing' ? 'text-amber-400 bg-amber-900/30' :
+                          'text-red-400 bg-red-900/30'
+                        }`}>
+                          {geminiKeyStatus.message}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      احصل على مفتاح مجاني من{' '}
+                      <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" className="text-violet-400 hover:underline" dir="ltr">
+                        aistudio.google.com
+                      </a>
+                    </p>
+                    <Input
+                      placeholder="AIza..."
+                      value={geminiKey}
+                      onChange={e => setGeminiKey(e.target.value)}
+                      type="password"
+                      className="bg-slate-800 border-slate-700 text-slate-100 placeholder:text-slate-500 text-left font-mono text-sm"
+                      dir="ltr"
+                    />
+                    <div className="flex gap-2">
                       <Button
                         size="sm"
-                        variant="destructive"
-                        onClick={handleDeleteCookies}
-                        className="gap-1.5"
+                        onClick={handleSaveGeminiKey}
+                        disabled={geminiKeySaving || !geminiKey.trim()}
+                        className="bg-violet-600 hover:bg-violet-500 text-white gap-1.5"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        حذف
+                        {geminiKeySaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                        حفظ والتحقق
                       </Button>
-                    )}
+                      {geminiKeyStatus?.status === 'valid' && (
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          onClick={handleDeleteGeminiKey}
+                          className="gap-1.5"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          حذف
+                        </Button>
+                      )}
+                    </div>
                   </div>
+
+                  <div className="border-t border-slate-800/50" />
+
+                  {/* Cookies Section */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+                        <Cookie className="w-3.5 h-3.5 text-amber-400" />
+                        كوكيز Google / يوتيوب
+                        <span className="text-[10px] text-slate-500">(اختياري - لتجاوز bot detection)</span>
+                      </label>
+                      {cookieStatus && (
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full ${
+                          cookieStatus.status === 'working' ? 'text-emerald-400 bg-emerald-900/30' :
+                          cookieStatus.status === 'expired' ? 'text-amber-400 bg-amber-900/30' :
+                          'text-red-400 bg-red-900/30'
+                        }`}>
+                          {cookieStatus.message}
+                        </span>
+                      )}
+                    </div>
+                    {cookieStatus?.status === 'working' && (
+                      <div className="text-[10px] text-slate-500 flex gap-3">
+                        {cookieStatus.hasGemini && <span className="text-emerald-500">✓ جوجل/جيميناي</span>}
+                        {cookieStatus.hasYouTube && <span className="text-emerald-500">✓ يوتيوب</span>}
+                        {cookieStatus.hasPSID && <span className="text-emerald-500">✓ PSID</span>}
+                      </div>
+                    )}
+                    <Textarea
+                      placeholder="الصق محتوى ملف كوكيز Netscape هنا (Netscape HTTP Cookie File)..."
+                      value={cookieText}
+                      onChange={e => setCookieText(e.target.value)}
+                      className="bg-slate-800 border-slate-700 text-slate-300 text-xs font-mono h-28 resize-none"
+                      dir="ltr"
+                    />
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        onClick={handleSaveCookies}
+                        disabled={cookiesSaving || !cookieText.trim()}
+                        className="bg-amber-600 hover:bg-amber-500 text-white gap-1.5"
+                      >
+                        {cookiesSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                        حفظ الكوكيز
+                      </Button>
+                      {cookieStatus?.status === 'working' && (
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          onClick={handleDeleteCookies}
+                          className="gap-1.5"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          حذف
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
                 </div>
               </motion.div>
             )}
@@ -807,11 +940,11 @@ export default function Home() {
           <Card className="bg-slate-900/30 border-slate-800/40 p-4">
             <h3 className="text-sm font-semibold text-slate-300 mb-2">كيفية الاستخدام</h3>
             <ol className="space-y-1 text-xs text-slate-500 list-decimal list-inside">
-              <li>أدخل رابط يوتيوب للفيديو الذي تريد ترجمته</li>
-              <li>أضف كوكيز Gemini في الأسفل لتفعيل الترجمة الاحترافية</li>
+              <li>أضف مفتاح Gemini API في الإعدادات أدناه (مجاني من Google AI Studio)</li>
+              <li>أضف كوكيز Google/يوتيوب (اختياري - لتجاوز قيود يوتيوب)</li>
+              <li>أدخل رابط يوتيوب للفيديو</li>
               <li>اختر الصوت العربي المفضل</li>
               <li>اضغط "شغّل مع الترجمة العربية"</li>
-              <li>سيتوقف الفيديو أثناء المعالجة ثم يبدأ تلقائياً بالصوت العربي</li>
             </ol>
           </Card>
         )}

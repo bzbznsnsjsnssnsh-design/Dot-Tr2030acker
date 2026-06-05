@@ -395,7 +395,7 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
       suggestedRate: finalRate,
       videoSlowdown,
     });
-    logger.info({ jobId, ttsDuration, originalDuration, suggestedRate }, "Processing complete");
+    logger.info({ jobId, baseTtsDuration, originalDuration, finalRate }, "Processing complete");
 
   } catch (err: any) {
     const msg = err?.message || "خطأ غير معروف";

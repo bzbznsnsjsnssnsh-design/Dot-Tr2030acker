@@ -3,7 +3,10 @@ import { createReadStream, existsSync } from "fs";
 import { ProcessVideoBody, GetJobStatusParams, GetAudioParams } from "@workspace/api-zod";
 import { createJob, getJob } from "./jobs.js";
 import { processVideoSegment, getAudioPath, TTS_VOICES } from "./processor.js";
-import { saveCookies, deleteCookies, hasCookies, getDetailedCookiesStatus } from "./cookies.js";
+import {
+  saveCookies, deleteCookies, hasCookies, getDetailedCookiesStatus,
+  saveGeminiKey, getGeminiKey, deleteGeminiKey, validateGeminiKey, getGeminiKeyStatus,
+} from "./cookies.js";
 
 const router: IRouter = Router();
 
@@ -26,7 +29,8 @@ router.post("/translate/cookies", async (req, res) => {
   }
   try {
     await saveCookies(cookies.trim());
-    res.json({ success: true, message: "تم حفظ الكوكيز بنجاح ✅" });
+    const status = await getDetailedCookiesStatus();
+    res.json({ success: true, message: "تم حفظ الكوكيز بنجاح ✅", status });
   } catch (err: any) {
     res.status(400).json({ error: err?.message || "فشل حفظ الكوكيز" });
   }
@@ -35,6 +39,33 @@ router.post("/translate/cookies", async (req, res) => {
 router.delete("/translate/cookies", async (_req, res) => {
   await deleteCookies();
   res.json({ success: true, message: "تم حذف الكوكيز" });
+});
+
+// ── Gemini API Key management ─────────────────────────────────────────────────
+
+router.get("/translate/gemini-key/status", async (_req, res) => {
+  const status = await getGeminiKeyStatus();
+  res.json(status);
+});
+
+router.post("/translate/gemini-key", async (req, res) => {
+  const { key } = req.body as { key?: string };
+  if (!key || typeof key !== "string" || key.trim().length < 10) {
+    res.status(400).json({ error: "يرجى تقديم مفتاح Gemini API صالح" });
+    return;
+  }
+  const validation = await validateGeminiKey(key.trim());
+  if (validation.status === "invalid") {
+    res.status(400).json({ error: validation.message });
+    return;
+  }
+  await saveGeminiKey(key.trim());
+  res.json({ success: true, message: "تم حفظ مفتاح Gemini API ✅", status: validation });
+});
+
+router.delete("/translate/gemini-key", async (_req, res) => {
+  await deleteGeminiKey();
+  res.json({ success: true, message: "تم حذف مفتاح Gemini API" });
 });
 
 // ── Video processing ───────────────────────────────────────────────────────────
