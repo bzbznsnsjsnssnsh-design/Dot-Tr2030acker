@@ -1,45 +1,60 @@
-# [Project name]
+# Workspace
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+## Overview
 
-## Run & Operate
-
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+pnpm workspace monorepo using TypeScript. Each package manages its own dependencies.
 
 ## Stack
 
-- pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- **Monorepo tool**: pnpm workspaces
+- **Node.js version**: 24
+- **Package manager**: pnpm
+- **TypeScript version**: 5.9
+- **API framework**: Express 5
+- **Database**: PostgreSQL + Drizzle ORM
+- **Validation**: Zod (`zod/v4`), `drizzle-zod`
+- **API codegen**: Orval (from OpenAPI spec)
+- **Build**: esbuild (CJS bundle)
 
-## Where things live
+## Key Commands
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `pnpm run typecheck` — full typecheck across all packages
+- `pnpm run build` — typecheck + build all packages
+- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from OpenAPI spec
+- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
+- `pnpm --filter @workspace/api-server run dev` — run API server locally
 
-## Architecture decisions
+See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details.
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+## Artifacts
 
-## Product
+### video-translator (port 23267, previewPath: /)
+Arabic video translator app. Translates YouTube videos to Arabic in real-time.
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+**Features:**
+- YouTube video playback with embedded player
+- 3 translation engines: Google Translate (free), Pollinations AI (free), OpenAI GPT
+- 2 transcription modes: YouTube captions (fast ~25s) or AI audio extraction (~60s)
+- Arabic TTS via Microsoft Edge TTS (11 voices: Saudi, Egyptian, Iraqi, Kuwaiti)
+- Speed slider from 1.0x to 20.0x (replaced auto-speed + preset buttons)
+- YouTube cookies support (Netscape format) for bot-detection bypass
+- 60-second segment pipeline with lookahead prefetching
+- Progress bar showing pipeline stages
 
-## User preferences
+**Backend Pipeline:**
+1. yt-dlp extracts audio or YouTube captions
+2. OpenAI Whisper transcribes audio (if no captions)
+3. Translation engine translates to Arabic
+4. Edge TTS synthesizes Arabic audio
+5. Audio played synchronized with paused video
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+**System Dependencies:**
+- `yt-dlp` (Nix system package)
+- `ffmpeg` (Nix system package)
+- `edge-tts` (Python package in `/home/runner/workspace/.venv/`)
+- `python3` (Nix system package)
 
-## Gotchas
-
-_Populate as you build — sharp edges, "always run X before Y" rules._
-
-## Pointers
-
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+**Important Notes:**
+- `.venv/bin/edge-tts` is the synthesizer (NOT python3 -m edge_tts)
+- `calcSuggestedRate` clamps to 1.0–20.0 (not 0.5–2.0)
+- API server uses OpenAI SDK via `openai` npm package
