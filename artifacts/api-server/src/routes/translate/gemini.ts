@@ -1,44 +1,38 @@
-import { getGeminiKey } from "./cookies.js";
+import { execFile } from "child_process";
+import { promisify } from "util";
+import { join } from "path";
+import { getCookiesPath } from "./cookies.js";
+import { logger } from "../../lib/logger.js";
+
+const execFileAsync = promisify(execFile);
+
+const SCRIPT = join(process.cwd(), "translate_gemini.py");
+const PYTHON = "/home/runner/workspace/.pythonlibs/bin/python3";
+
+function getPython(): string {
+  const candidates = [PYTHON, "python3", "python"];
+  return PYTHON;
+}
 
 export async function translateWithGemini(text: string): Promise<string> {
-  const apiKey = await getGeminiKey();
-  if (!apiKey) {
-    throw new Error("لم يتم إدخال مفتاح Gemini API. يرجى إضافته في قسم الإعدادات.");
+  const cookiesPath = getCookiesPath();
+
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      getPython(),
+      [SCRIPT, cookiesPath, text],
+      { timeout: 60_000, maxBuffer: 10 * 1024 * 1024 }
+    );
+
+    if (stderr) logger.warn({ stderr: stderr.slice(0, 300) }, "Gemini script stderr");
+
+    const result = JSON.parse(stdout.trim()) as { translation?: string; error?: string };
+    if (result.error) throw new Error(result.error);
+    if (!result.translation) throw new Error("نتيجة فارغة من Gemini");
+    return result.translation;
+  } catch (err: any) {
+    if (err.message?.includes("PSID")) throw err;
+    if (err.message?.includes("فارغة") || err.message?.includes("ناقصة")) throw err;
+    throw new Error(`فشل الترجمة عبر Gemini: ${err.message?.slice(0, 100) || "خطأ غير معروف"}`);
   }
-
-  const prompt = `Translate the following text to Arabic professionally.
-Understand the real meaning and full context.
-Translate the meaning, not just the words.
-Formulate the Arabic sentence naturally and professionally.
-Avoid literal or random translation.
-Maintain the style, emotions, and context.
-Focus on quality of meaning for video production.
-Return ONLY the Arabic translation, nothing else.
-
-Text to translate:
-${text}`;
-
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 2048 },
-      }),
-      signal: AbortSignal.timeout(30_000),
-    }
-  );
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({})) as any;
-    const msg = err?.error?.message || `خطأ HTTP ${res.status}`;
-    throw new Error(`Gemini API: ${msg}`);
-  }
-
-  const data = await res.json() as any;
-  const result = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-  if (!result) throw new Error("Gemini أرجع نتيجة فارغة");
-  return result;
 }

@@ -4,8 +4,7 @@ import { ProcessVideoBody, GetJobStatusParams, GetAudioParams } from "@workspace
 import { createJob, getJob } from "./jobs.js";
 import { processVideoSegment, getAudioPath, TTS_VOICES } from "./processor.js";
 import {
-  saveCookies, deleteCookies, hasCookies, getDetailedCookiesStatus,
-  saveGeminiKey, getGeminiKey, deleteGeminiKey, validateGeminiKey, getGeminiKeyStatus,
+  saveCookies, deleteCookies, hasCookies, getDetailedCookiesStatus, validateGeminiCookies,
 } from "./cookies.js";
 
 const router: IRouter = Router();
@@ -14,7 +13,7 @@ router.get("/translate/models", (_req, res) => {
   res.json({ voices: TTS_VOICES });
 });
 
-// ── Cookies management ─────────────────────────────────────────────────────────
+// ── Cookies management ────────────────────────────────────────────────────────
 
 router.get("/translate/cookies/status", async (_req, res) => {
   const status = await getDetailedCookiesStatus();
@@ -30,7 +29,7 @@ router.post("/translate/cookies", async (req, res) => {
   try {
     await saveCookies(cookies.trim());
     const status = await getDetailedCookiesStatus();
-    res.json({ success: true, message: "تم حفظ الكوكيز بنجاح ✅", status });
+    res.json({ success: true, message: "تم حفظ الكوكيز ✅", status });
   } catch (err: any) {
     res.status(400).json({ error: err?.message || "فشل حفظ الكوكيز" });
   }
@@ -41,34 +40,17 @@ router.delete("/translate/cookies", async (_req, res) => {
   res.json({ success: true, message: "تم حذف الكوكيز" });
 });
 
-// ── Gemini API Key management ─────────────────────────────────────────────────
-
-router.get("/translate/gemini-key/status", async (_req, res) => {
-  const status = await getGeminiKeyStatus();
-  res.json(status);
-});
-
-router.post("/translate/gemini-key", async (req, res) => {
-  const { key } = req.body as { key?: string };
-  if (!key || typeof key !== "string" || key.trim().length < 10) {
-    res.status(400).json({ error: "يرجى تقديم مفتاح Gemini API صالح" });
+router.post("/translate/cookies/validate", async (_req, res) => {
+  const quick = await getDetailedCookiesStatus();
+  if (quick.status === "invalid" || quick.status === "incomplete") {
+    res.json({ valid: false, message: quick.message });
     return;
   }
-  const validation = await validateGeminiKey(key.trim());
-  if (validation.status === "invalid") {
-    res.status(400).json({ error: validation.message });
-    return;
-  }
-  await saveGeminiKey(key.trim());
-  res.json({ success: true, message: "تم حفظ مفتاح Gemini API ✅", status: validation });
+  const result = await validateGeminiCookies();
+  res.json(result);
 });
 
-router.delete("/translate/gemini-key", async (_req, res) => {
-  await deleteGeminiKey();
-  res.json({ success: true, message: "تم حذف مفتاح Gemini API" });
-});
-
-// ── Video processing ───────────────────────────────────────────────────────────
+// ── Video processing ──────────────────────────────────────────────────────────
 
 router.post("/translate/process", async (req, res) => {
   const parsed = ProcessVideoBody.safeParse(req.body);
