@@ -9,8 +9,6 @@ import { updateJob } from "./jobs.js";
 import { synthesizeEdgeTTS, EDGE_TTS_VOICES } from "./edge-tts.js";
 import { hasCookies, getCookiesPath } from "./cookies.js";
 import { translateWithGemini } from "./gemini.js";
-import OpenAI from "openai";
-import { createReadStream } from "fs";
 import { readdirSync } from "fs";
 
 const execFileAsync = promisify(execFile);
@@ -19,6 +17,7 @@ const execFileAsync = promisify(execFile);
 const workspaceRoot = "/home/runner/workspace";
 const venvBinPath = join(workspaceRoot, ".venv", "bin");
 const pythonLibsPath = join(workspaceRoot, ".pythonlibs", "bin");
+const pythonBin = join(pythonLibsPath, "python3");
 for (const p of [venvBinPath, pythonLibsPath]) {
   if (!process.env.PATH?.includes(p)) {
     process.env.PATH = `${p}:${process.env.PATH || ""}`;
@@ -28,11 +27,6 @@ for (const p of [venvBinPath, pythonLibsPath]) {
 const SEGMENT_DURATION = 60;
 const MIN_ATEMPO = 1.0;
 const MAX_ATEMPO = 1.8;
-
-const openai = new OpenAI({
-  baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
-  apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY || "dummy",
-});
 
 const audioJobMap = new Map<string, string>();
 
@@ -226,15 +220,19 @@ async function downloadAudioSegment(
 
 // ─── Transcription ────────────────────────────────────────────────────────────
 
+const TRANSCRIBE_SCRIPT = join(process.cwd(), "transcribe.py");
+
 async function transcribeWithWhisper(audioPath: string): Promise<string> {
-  const stream = createReadStream(audioPath) as any;
-  stream.path = audioPath;
-  const response = await openai.audio.transcriptions.create({
-    file: stream,
-    model: "gpt-4o-mini-transcribe",
-    response_format: "json",
-  });
-  return response.text;
+  const { stdout, stderr } = await execFileAsync(
+    pythonBin,
+    [TRANSCRIBE_SCRIPT, audioPath],
+    { timeout: 180_000, maxBuffer: 10 * 1024 * 1024 }
+  );
+  if (stderr) logger.warn({ stderr: stderr.slice(0, 300) }, "Transcribe stderr");
+  const result = JSON.parse(stdout.trim()) as { text?: string; error?: string };
+  if (result.error) throw new Error(`فشل التعرف على الكلام: ${result.error}`);
+  if (!result.text) throw new Error("نتيجة فارغة من التعرف على الكلام");
+  return result.text;
 }
 
 // ─── Translation ──────────────────────────────────────────────────────────────
@@ -268,18 +266,6 @@ async function translateWithPollinations(text: string): Promise<string> {
   return result.trim();
 }
 
-async function translateWithOpenAI(text: string): Promise<string> {
-  const response = await openai.chat.completions.create({
-    model: "gpt-4o-mini",
-    messages: [
-      { role: "system", content: "You are a professional translator. Translate the given text to Arabic. Return only the translated text." },
-      { role: "user", content: text },
-    ],
-    temperature: 0.3,
-    max_tokens: 2048,
-  });
-  return response.choices[0]?.message?.content?.trim() ?? text;
-}
 
 function calcSuggestedRate(ttsDuration: number, originalDuration: number): number {
   if (originalDuration <= 0 || ttsDuration <= 0) return 1.0;
@@ -315,7 +301,7 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
 
     let transcript = "";
 
-    if (translationEngine !== "openai" && !forceAudioExtraction) {
+    if (!forceAudioExtraction) {
       // Try YouTube captions first (free, fast)
       updateJob(jobId, { progress: "📝 محاولة ترجمات يوتيوب التلقائية..." });
       transcript = await getYouTubeCaptions(safeUrl, startTime, cookiesArgs) ?? "";

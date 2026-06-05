@@ -48,13 +48,17 @@ Arabic video translator app. Translates YouTube videos to Arabic in real-time.
 4. Edge TTS synthesizes Arabic audio
 5. Audio played synchronized with paused video
 
-**System Dependencies:**
-- `yt-dlp` (Nix system package)
-- `ffmpeg` (Nix system package)
-- `edge-tts` (Python package in `/home/runner/workspace/.venv/`)
-- `python3` (Nix system package)
+**System Dependencies (all pip-installed in `.pythonlibs/`):**
+- `yt-dlp` → `/home/runner/workspace/.pythonlibs/bin/yt-dlp`
+- `edge-tts` → `/home/runner/workspace/.pythonlibs/bin/edge-tts`
+- `faster-whisper` → local Whisper transcription (tiny model, no API key)
+- `gemini-webapi` → Gemini via cookies (HanaokaYuzu library)
+- `ffmpeg` → Nix system package via replit-runtime-path
+- `python3` → `/home/runner/workspace/.pythonlibs/bin/python3`
 
 **Important Notes:**
-- `.venv/bin/edge-tts` is the synthesizer (NOT python3 -m edge_tts)
+- Gemini translation uses cookies only (NO API key) via `translate_gemini.py`
+- Audio transcription uses local faster-whisper via `transcribe.py` (tiny model)
+- `edge-tts` absolute path hardcoded as first candidate in `getEdgeTTSBin()`
 - `calcSuggestedRate` clamps to 1.0–20.0 (not 0.5–2.0)
-- API server uses OpenAI SDK via `openai` npm package
+- `yt-dlp` added to PATH via `pythonLibsPath` in processor.ts startup

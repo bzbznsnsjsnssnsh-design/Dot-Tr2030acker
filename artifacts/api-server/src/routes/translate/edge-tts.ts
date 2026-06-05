@@ -7,15 +7,16 @@ const execFileAsync = promisify(execFile);
 
 function getEdgeTTSBin(): string {
   const candidates = [
-    join(process.cwd(), ".venv", "bin", "edge-tts"),
+    "/home/runner/workspace/.pythonlibs/bin/edge-tts",
     join(process.cwd(), ".pythonlibs", "bin", "edge-tts"),
+    join(process.cwd(), ".venv", "bin", "edge-tts"),
     "/home/runner/workspace/.venv/bin/edge-tts",
     "edge-tts",
   ];
   for (const c of candidates) {
-    if (c === "edge-tts" || existsSync(c)) return c;
+    if (existsSync(c)) return c;
   }
-  return "edge-tts";
+  return "/home/runner/workspace/.pythonlibs/bin/edge-tts";
 }
 
 /**
