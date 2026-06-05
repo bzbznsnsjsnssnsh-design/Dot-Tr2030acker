@@ -72,6 +72,15 @@ export async function hasCookies(): Promise<boolean> {
   return s.status !== "invalid" && s.status !== "incomplete" && s.hasPSID;
 }
 
+async function notifyGeminiReload(): Promise<void> {
+  try {
+    await fetch("http://127.0.0.1:19999/reload", {
+      method: "POST",
+      signal: AbortSignal.timeout(3000),
+    });
+  } catch { /* server might not be running yet — that's fine */ }
+}
+
 export async function saveCookies(content: string): Promise<void> {
   const { hasPSID, hasYouTube, hasGoogle } = quickParseCookies(content);
   if (!hasPSID && !hasYouTube && !hasGoogle) {
@@ -93,6 +102,7 @@ export async function saveCookies(content: string): Promise<void> {
   });
 
   await writeFile(COOKIES_FILE, filtered.join("\n"), "utf-8");
+  notifyGeminiReload().catch(() => {});
 }
 
 export async function deleteCookies(): Promise<void> {

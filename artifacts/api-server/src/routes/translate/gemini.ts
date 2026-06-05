@@ -1,38 +1,70 @@
-import { execFile } from "child_process";
+import { execFile, ChildProcess } from "child_process";
 import { promisify } from "util";
 import { join } from "path";
-import { getCookiesPath } from "./cookies.js";
 import { logger } from "../../lib/logger.js";
 
 const execFileAsync = promisify(execFile);
 
-const SCRIPT = join(process.cwd(), "translate_gemini.py");
 const PYTHON = "/home/runner/workspace/.pythonlibs/bin/python3";
+const SERVER_SCRIPT = join(process.cwd(), "gemini_server.py");
+const PORT = 19999;
+const BASE = `http://127.0.0.1:${PORT}`;
 
-function getPython(): string {
-  const candidates = [PYTHON, "python3", "python"];
-  return PYTHON;
+let _serverProc: ChildProcess | null = null;
+let _serverReady = false;
+let _startPromise: Promise<void> | null = null;
+
+async function waitReady(ms = 40_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) });
+      if (res.ok) { _serverReady = true; return; }
+    } catch { /* not ready yet */ }
+    await new Promise(r => setTimeout(r, 800));
+  }
+  throw new Error("Gemini server failed to start in time");
+}
+
+function startServer(): Promise<void> {
+  if (_startPromise) return _startPromise;
+  _startPromise = (async () => {
+    if (_serverReady) return;
+    logger.info("Starting persistent Gemini server...");
+    _serverProc = execFile(PYTHON, [SERVER_SCRIPT], {
+      env: { ...process.env, GEMINI_SERVER_PORT: String(PORT) },
+    });
+    _serverProc.stdout?.on("data", d => logger.info({ src: "gemini_server" }, d.toString().trim()));
+    _serverProc.stderr?.on("data", d => logger.warn({ src: "gemini_server" }, d.toString().trim()));
+    _serverProc.on("exit", () => {
+      logger.warn("Gemini server exited — will restart on next request");
+      _serverReady = false; _serverProc = null; _startPromise = null;
+    });
+    await waitReady();
+    logger.info("Gemini server ready ✅");
+  })();
+  return _startPromise;
+}
+
+export async function reloadGeminiServer(): Promise<void> {
+  if (!_serverReady) { await startServer(); return; }
+  try {
+    await fetch(`${BASE}/reload`, { method: "POST", signal: AbortSignal.timeout(40_000) });
+  } catch { /* ignore reload errors */ }
 }
 
 export async function translateWithGemini(text: string): Promise<string> {
-  const cookiesPath = getCookiesPath();
+  if (!_serverReady) await startServer();
 
-  try {
-    const { stdout, stderr } = await execFileAsync(
-      getPython(),
-      [SCRIPT, cookiesPath, text],
-      { timeout: 60_000, maxBuffer: 10 * 1024 * 1024 }
-    );
+  const res = await fetch(`${BASE}/translate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+    signal: AbortSignal.timeout(90_000),
+  });
 
-    if (stderr) logger.warn({ stderr: stderr.slice(0, 300) }, "Gemini script stderr");
-
-    const result = JSON.parse(stdout.trim()) as { translation?: string; error?: string };
-    if (result.error) throw new Error(result.error);
-    if (!result.translation) throw new Error("نتيجة فارغة من Gemini");
-    return result.translation;
-  } catch (err: any) {
-    if (err.message?.includes("PSID")) throw err;
-    if (err.message?.includes("فارغة") || err.message?.includes("ناقصة")) throw err;
-    throw new Error(`فشل الترجمة عبر Gemini: ${err.message?.slice(0, 100) || "خطأ غير معروف"}`);
-  }
+  const data = await res.json() as { translation?: string; error?: string };
+  if (data.error) throw new Error(data.error);
+  if (!data.translation) throw new Error("نتيجة فارغة من Gemini");
+  return data.translation;
 }

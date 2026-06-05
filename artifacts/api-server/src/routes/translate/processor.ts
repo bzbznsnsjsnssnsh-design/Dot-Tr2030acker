@@ -267,6 +267,26 @@ async function translateWithPollinations(text: string): Promise<string> {
 }
 
 
+async function applyAtempo(audioPath: string, rate: number): Promise<void> {
+  const tmpPath = audioPath + ".tempo.mp3";
+  // ffmpeg atempo supports 0.5–2.0 per filter; chain for higher rates
+  const filters: string[] = [];
+  let rem = rate;
+  while (rem > 1.001) {
+    const f = Math.min(rem, 2.0);
+    filters.push(`atempo=${f.toFixed(4)}`);
+    rem /= f;
+  }
+  const { rename } = await import("fs/promises");
+  await execFileAsync("ffmpeg", [
+    "-i", audioPath,
+    "-filter:a", filters.join(","),
+    "-c:a", "libmp3lame", "-q:a", "4",
+    "-y", tmpPath,
+  ], { timeout: 30_000 });
+  await rename(tmpPath, audioPath);
+}
+
 function calcSuggestedRate(ttsDuration: number, originalDuration: number): number {
   if (originalDuration <= 0 || ttsDuration <= 0) return 1.0;
   // This is the rate at which the audio should play to match the original video duration
@@ -351,7 +371,7 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
     updateJob(jobId, { translation, progress: "🔊 توليد الصوت العربي..." });
     logger.info({ jobId }, "Generating Arabic TTS");
 
-    // First, synthesize at normal speed (1.0) to get base duration
+    // Synthesize once at 1.0x, then use ffmpeg atempo to hit the target speed
     await synthesizeEdgeTTS(translation, voice, 1.0, audioOutputPath);
 
     if (!existsSync(audioOutputPath)) {
@@ -363,15 +383,13 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
     let videoSlowdown = 1.0;
 
     if (finalRate > MAX_ATEMPO) {
-      // If required speed > 1.8, cap audio at 1.8 and slow down video
       videoSlowdown = finalRate / MAX_ATEMPO;
       finalRate = MAX_ATEMPO;
-      
-      // Re-synthesize at capped speed 1.8
-      await synthesizeEdgeTTS(translation, voice, finalRate, audioOutputPath);
-    } else {
-      // If speed <= 1.8, just use the calculated speed
-      await synthesizeEdgeTTS(translation, voice, finalRate, audioOutputPath);
+    }
+
+    // Apply speed with ffmpeg atempo (no second TTS call needed)
+    if (finalRate > 1.02) {
+      await applyAtempo(audioOutputPath, finalRate);
     }
 
     audioJobMap.set(jobId, audioOutputPath);
