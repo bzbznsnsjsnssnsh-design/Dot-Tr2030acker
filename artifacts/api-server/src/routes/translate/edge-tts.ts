@@ -1,11 +1,101 @@
-import { execFile } from "child_process";
+import { execFile, ChildProcess } from "child_process";
 import { promisify } from "util";
 import { join } from "path";
 import { existsSync } from "fs";
+import { writeFile } from "fs/promises";
+import { logger } from "../../lib/logger.js";
 
 const execFileAsync = promisify(execFile);
 
-function getEdgeTTSBin(): string {
+const PYTHON = "/home/runner/workspace/.pythonlibs/bin/python3";
+const TTS_SERVER_SCRIPT = join(process.cwd(), "tts_server.py");
+const TTS_PORT = 19998;
+const TTS_BASE = `http://127.0.0.1:${TTS_PORT}`;
+
+let _serverProc: ChildProcess | null = null;
+let _serverReady = false;
+let _startPromise: Promise<void> | null = null;
+
+async function waitReady(ms = 30_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${TTS_BASE}/health`, { signal: AbortSignal.timeout(2000) });
+      if (res.ok) { _serverReady = true; return; }
+    } catch { /* not ready yet */ }
+    await new Promise(r => setTimeout(r, 500));
+  }
+  throw new Error("TTS server failed to start in time");
+}
+
+function startServer(): Promise<void> {
+  if (_startPromise) return _startPromise;
+  _startPromise = (async () => {
+    if (_serverReady) return;
+    logger.info("Starting persistent TTS server...");
+    _serverProc = execFile(PYTHON, [TTS_SERVER_SCRIPT], {
+      env: { ...process.env, TTS_SERVER_PORT: String(TTS_PORT) },
+    });
+    _serverProc.stdout?.on("data", d => logger.info({ src: "tts_server" }, d.toString().trim()));
+    _serverProc.stderr?.on("data", d => logger.warn({ src: "tts_server" }, d.toString().trim()));
+    _serverProc.on("exit", () => {
+      logger.warn("TTS server exited — will restart on next request");
+      _serverReady = false; _serverProc = null; _startPromise = null;
+    });
+    await waitReady();
+    logger.info("TTS server ready ✅");
+  })();
+  return _startPromise;
+}
+
+/**
+ * Synthesize text using the persistent Edge TTS server (edge_tts Python module).
+ * Falls back to CLI subprocess if server fails.
+ */
+export async function synthesizeEdgeTTS(
+  text: string,
+  voice: string,
+  speed: number,
+  outputPath: string
+): Promise<void> {
+  const ratePercent = Math.round((speed - 1.0) * 100);
+  const rateStr = ratePercent >= 0 ? `+${ratePercent}%` : `${ratePercent}%`;
+
+  // Try persistent server first
+  try {
+    if (!_serverReady) await startServer();
+
+    const res = await fetch(`${TTS_BASE}/synthesize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, voice, rate: rateStr }),
+      signal: AbortSignal.timeout(90_000),
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` })) as { error?: string };
+      throw new Error(err.error || `TTS server: ${res.status}`);
+    }
+
+    const audioBuffer = await res.arrayBuffer();
+    await writeFile(outputPath, Buffer.from(audioBuffer));
+    return;
+  } catch (e: any) {
+    logger.warn({ err: e?.message }, "TTS server failed, falling back to CLI");
+    _serverReady = false; _serverProc = null; _startPromise = null;
+  }
+
+  // Fallback: CLI subprocess
+  const bin = getCLIBin();
+  await execFileAsync(bin, [
+    "--voice", voice,
+    "--rate", rateStr,
+    "--text", text,
+    "--write-media", outputPath,
+  ], { timeout: 90_000, maxBuffer: 50 * 1024 * 1024 });
+}
+
+function getCLIBin(): string {
   const candidates = [
     "/home/runner/workspace/.pythonlibs/bin/edge-tts",
     join(process.cwd(), ".pythonlibs", "bin", "edge-tts"),
@@ -17,30 +107,6 @@ function getEdgeTTSBin(): string {
     if (existsSync(c)) return c;
   }
   return "/home/runner/workspace/.pythonlibs/bin/edge-tts";
-}
-
-/**
- * Synthesize text using Microsoft Edge TTS via the Python `edge-tts` package.
- */
-export async function synthesizeEdgeTTS(
-  text: string,
-  voice: string,
-  speed: number,
-  outputPath: string
-): Promise<void> {
-  const ratePercent = Math.round((speed - 1.0) * 100);
-  const rateStr = ratePercent >= 0 ? `+${ratePercent}%` : `${ratePercent}%`;
-  const bin = getEdgeTTSBin();
-
-  await execFileAsync(bin, [
-    "--voice", voice,
-    "--rate", rateStr,
-    "--text", text,
-    "--write-media", outputPath,
-  ], {
-    timeout: 90_000,
-    maxBuffer: 50 * 1024 * 1024,
-  });
 }
 
 export const EDGE_TTS_VOICES = [

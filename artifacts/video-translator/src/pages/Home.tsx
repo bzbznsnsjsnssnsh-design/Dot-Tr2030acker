@@ -22,7 +22,7 @@ import {
 } from '@/components/ui/select';
 
 const SEGMENT = 60;
-const POLL_MS = 1500;
+const POLL_MS = 800;
 const MAX_RETRIES = 2;
 
 type TranslationEngine = 'openai' | 'google' | 'pollinations';
@@ -217,7 +217,44 @@ export default function Home() {
     const audio = audioRef.current;
     audio.playbackRate = manualSpeed;
     setCurrentSentence(job.translation || '');
-    audio.onended = () => { finishedSegRef.current = seg; setCurrentSentence(''); if (ytRef.current) ytRef.current.setPlaybackRate(1.0); };
+
+    // Pre-buffer next segment audio to eliminate gap on transition
+    const nextSeg = seg + SEGMENT;
+    const nextJob = jobsRef.current.get(nextSeg);
+    if (nextJob?.status === 'completed' && nextJob.audioUrl) {
+      const preload = new Audio(nextJob.audioUrl);
+      preload.preload = 'auto';
+      preload.load();
+    }
+
+    audio.onended = () => {
+      finishedSegRef.current = seg;
+      setCurrentSentence('');
+      if (ytRef.current) ytRef.current.setPlaybackRate(1.0);
+      // Immediately trigger next segment without waiting for the poll loop
+      if (isRunningRef.current) {
+        const next = jobsRef.current.get(seg + SEGMENT);
+        if (next?.status === 'completed' && next.audioUrl) {
+          setTimeout(() => {
+            const latest = jobsRef.current.get(seg + SEGMENT);
+            if (latest?.status === 'completed' && latest.audioUrl) {
+              playingSegRef.current = -1;
+              const nextAudio = audioRef.current;
+              if (!nextAudio) return;
+              nextAudio.playbackRate = manualSpeed;
+              setCurrentSentence(latest.translation || '');
+              if (ytRef.current && latest.videoSlowdown && latest.videoSlowdown > 1.0) {
+                ytRef.current.setPlaybackRate(Math.max(0.25, 1.0 / latest.videoSlowdown));
+              } else if (ytRef.current) { ytRef.current.setPlaybackRate(1.0); }
+              playingSegRef.current = seg + SEGMENT;
+              nextAudio.src = latest.audioUrl;
+              nextAudio.play().catch(() => {});
+            }
+          }, 0);
+        }
+      }
+    };
+
     if (ytRef.current && job.videoSlowdown && job.videoSlowdown > 1.0) {
       ytRef.current.setPlaybackRate(Math.max(0.25, 1.0 / job.videoSlowdown));
     } else if (ytRef.current) { ytRef.current.setPlaybackRate(1.0); }
@@ -265,7 +302,7 @@ export default function Home() {
           const count = kickCountRef.current.get(seg) ?? 0;
           if (count > MAX_RETRIES && waitingRef.current) { waitingRef.current = false; setIsWaitingForProcess(false); ytRef.current?.playVideo(); }
         }
-        await new Promise(r => setTimeout(r, 500));
+        await new Promise(r => setTimeout(r, 100));
       }
       isRunningRef.current = false; setIsRunning(false); setIsWaitingForProcess(false); waitingRef.current = false;
     };
@@ -596,7 +633,7 @@ export default function Home() {
                   {/* Textarea */}
                   <div className="relative">
                     <Textarea
-                      placeholder="# Netscape HTTP Cookie File&#10;.google.com	TRUE	/	TRUE	...&#10;&#10;الصق الكوكيز هنا — يحفظ ويحلل تلقائياً"
+                      placeholder="# Netscape HTTP Cookie File&#10;.google.com  TRUE    /       TRUE    ...&#10;&#10;الصق الكوكيز هنا — يحفظ ويحلل تلقائياً"
                       value={cookieText}
                       onChange={e => handleCookieChange(e.target.value)}
                       className="bg-slate-800 border-slate-700 text-slate-300 text-xs font-mono h-32 resize-none"

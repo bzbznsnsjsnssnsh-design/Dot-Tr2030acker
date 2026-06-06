@@ -374,26 +374,42 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
     updateJob(jobId, { translation, progress: "🔊 توليد الصوت العربي..." });
     logger.info({ jobId }, "Generating Arabic TTS");
 
-    // Synthesize once at 1.0x, then use ffmpeg atempo to hit the target speed
-    await synthesizeEdgeTTS(translation, voice, 1.0, audioOutputPath);
+    // Pre-estimate target rate using Arabic char count (~4.5 chars/sec at 1.0x)
+    // This lets us synthesize directly at the right speed, skipping atempo in most cases
+    const ARABIC_CHARS_PER_SEC = 4.5;
+    const estimatedBaseDuration = translation.length / ARABIC_CHARS_PER_SEC;
+    const uncappedRate = estimatedBaseDuration / originalDuration;
+
+    let preRate = Math.max(uncappedRate, MIN_ATEMPO);
+    let videoSlowdown = 1.0;
+    if (preRate > MAX_ATEMPO) {
+      videoSlowdown = preRate / MAX_ATEMPO;
+      preRate = MAX_ATEMPO;
+    }
+    preRate = Math.round(preRate * 100) / 100;
+
+    // Synthesize directly at pre-estimated rate — no atempo needed in most cases
+    await synthesizeEdgeTTS(translation, voice, preRate, audioOutputPath);
 
     if (!existsSync(audioOutputPath)) {
       throw new Error("فشل توليد الصوت");
     }
 
-    const baseTtsDuration = await getAudioDuration(audioOutputPath);
-    let finalRate = calcSuggestedRate(baseTtsDuration, originalDuration);
-    let videoSlowdown = 1.0;
+    // Measure actual duration; apply small correction only if estimate was off
+    const actualDuration = await getAudioDuration(audioOutputPath);
+    let correctionFactor = calcSuggestedRate(actualDuration, originalDuration);
 
-    if (finalRate > MAX_ATEMPO) {
-      videoSlowdown = finalRate / MAX_ATEMPO;
-      finalRate = MAX_ATEMPO;
+    const maxCorrection = MAX_ATEMPO / preRate;
+    if (correctionFactor > maxCorrection) {
+      videoSlowdown = Math.max(videoSlowdown, (correctionFactor * preRate) / MAX_ATEMPO);
+      correctionFactor = maxCorrection;
     }
 
-    // Apply speed with ffmpeg atempo (no second TTS call needed)
-    if (finalRate > 1.02) {
-      await applyAtempo(audioOutputPath, finalRate);
+    if (correctionFactor > 1.02) {
+      await applyAtempo(audioOutputPath, correctionFactor);
     }
+
+    const finalRate = Math.round(preRate * correctionFactor * 100) / 100;
 
     audioJobMap.set(jobId, audioOutputPath);
     updateJob(jobId, {
@@ -402,7 +418,7 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
       suggestedRate: finalRate,
       videoSlowdown,
     });
-    logger.info({ jobId, baseTtsDuration, originalDuration, finalRate }, "Processing complete");
+    logger.info({ jobId, actualDuration, originalDuration, preRate, finalRate }, "Processing complete");
 
   } catch (err: any) {
     const msg = err?.message || "خطأ غير معروف";
