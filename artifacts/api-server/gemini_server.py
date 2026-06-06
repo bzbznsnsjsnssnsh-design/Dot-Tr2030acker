@@ -47,14 +47,67 @@ async def get_client():
         _client = client
         return client
 
+def clean_response(text: str) -> str:
+    """Remove common Gemini preambles/postambles that pollute the translation."""
+    import re
+    lines = text.strip().splitlines()
+
+    # Patterns that indicate a preamble/header line (not actual translation)
+    skip_patterns = [
+        r"^(here\s+is|here'?s)\b",
+        r"^(the\s+)?translation\s*:?$",
+        r"^arabic\s+(translation|text)\s*:?$",
+        r"^output\s*:?$",
+        r"^result\s*:?$",
+        r"^note\s*:",
+        r"^ملاحظة\s*:",
+        r"^إليك\s+الترجمة",
+        r"^هذه\s+الترجمة",
+        r"^الترجمة\s*(العربية)?\s*:?$",
+        r"^\*{1,3}ترجمة\*{1,3}",
+        r"^\*{1,3}translation\*{1,3}",
+    ]
+
+    # Drop leading lines that match skip patterns
+    while lines:
+        l = lines[0].strip().lower()
+        if any(re.match(p, l, re.IGNORECASE) for p in skip_patterns):
+            lines.pop(0)
+        else:
+            break
+
+    # Drop trailing lines that match skip patterns or are blank
+    while lines:
+        l = lines[-1].strip().lower()
+        if not l or any(re.match(p, l, re.IGNORECASE) for p in skip_patterns):
+            lines.pop()
+        else:
+            break
+
+    result = "\n".join(lines).strip()
+
+    # Strip markdown bold/italic wrappers if the whole text is wrapped
+    result = re.sub(r"^\*{1,3}(.+?)\*{1,3}$", r"\1", result, flags=re.DOTALL)
+
+    return result
+
+
 async def handle_translate(request: web.Request) -> web.Response:
     try:
         data = await request.json()
         text = (data.get("text") or "").strip()
+        context = (data.get("context") or "").strip()
         if not text:
             return web.json_response({"error": "النص فارغ"}, status=400)
 
         client = await get_client()
+
+        context_block = ""
+        if context:
+            context_block = (
+                "PREVIOUS SEGMENT (for context continuity only — do NOT retranslate it):\n"
+                f"{context}\n\n"
+            )
 
         prompt = (
             "You are a world-class multilingual subtitle restoration and Arabic localization engine.\n\n"
@@ -182,14 +235,18 @@ async def handle_translate(request: web.Request) -> web.Response:
             "- high-quality Arabic dubbing text\n"
             "- fluent native Arabic narration\n"
             "- a human editor repaired the original transcript\n\n"
+            f"{context_block}"
             f"INPUT:\n{text}\n\n"
             "OUTPUT:"
         )
 
         response = await client.generate_content(prompt)
-        translation = (response.text or "").strip()
-        if not translation:
+        raw = (response.text or "").strip()
+        if not raw:
             raise ValueError("نتيجة فارغة من Gemini")
+        translation = clean_response(raw)
+        if not translation:
+            translation = raw
         return web.json_response({"translation": translation})
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500)

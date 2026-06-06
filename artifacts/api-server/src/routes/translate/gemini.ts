@@ -53,13 +53,13 @@ export async function reloadGeminiServer(): Promise<void> {
   } catch { /* ignore reload errors */ }
 }
 
-export async function translateWithGemini(text: string): Promise<string> {
+export async function translateWithGemini(text: string, context?: string): Promise<string> {
   if (!_serverReady) await startServer();
 
   const res = await fetch(`${BASE}/translate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, context: context ?? "" }),
     signal: AbortSignal.timeout(90_000),
   });
 

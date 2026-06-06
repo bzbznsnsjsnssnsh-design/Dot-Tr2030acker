@@ -29,6 +29,7 @@ const MIN_ATEMPO = 1.0;
 const MAX_ATEMPO = 1.8;
 
 const audioJobMap = new Map<string, string>();
+const lastTranslationByUrl = new Map<string, string>();
 
 export function getAudioPath(jobId: string): string | undefined {
   return audioJobMap.get(jobId);
@@ -362,7 +363,9 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
     logger.info({ jobId, transcript: transcript.slice(0, 100) }, "Translating");
 
     updateJob(jobId, { progress: "🌍 ترجمة النص باستخدام Gemini AI..." });
-    const translation = await translateWithGemini(transcript);
+    const prevTranslation = lastTranslationByUrl.get(safeUrl) ?? "";
+    const translation = await translateWithGemini(transcript, prevTranslation);
+    lastTranslationByUrl.set(safeUrl, translation.slice(-300));
 
     if (!translation.trim()) throw new Error("فشلت الترجمة: نتيجة فارغة");
 
